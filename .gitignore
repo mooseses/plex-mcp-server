@@ -20,3 +20,7 @@ build/lib/modules/search.py
 build/lib/modules/server.py
 build/lib/modules/sessions.py
 build/lib/modules/user.py
+
+# Owner-http deployment (deploy/): secrets and sign-in state
+deploy/tailscale.env
+deploy/data/

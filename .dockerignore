@@ -7,3 +7,5 @@
 !watcher.py
 !modules/
 !modules/*.py
+!owner_auth/
+!owner_auth/*.py

@@ -417,6 +417,22 @@ def create_streamable_http_app(mcp_server: Server, debug: bool = False, path: st
         lifespan=lambda app: session_manager.run(),
     )
 
+def _hash_password_command() -> int:
+    """Print the OWNER_PASSWORD_HASH value for a passphrase typed twice."""
+    import getpass
+    from owner_auth.passphrase import MIN_PASSPHRASE_CHARS, hash_passphrase
+
+    first = getpass.getpass("Owner passphrase: ")
+    if len(first) < MIN_PASSPHRASE_CHARS:
+        print(f"The passphrase must have at least {MIN_PASSPHRASE_CHARS} characters.", file=sys.stderr)
+        return 1
+    if getpass.getpass("Again: ") != first:
+        print("The two entries differ.", file=sys.stderr)
+        return 1
+    print(f"OWNER_PASSWORD_HASH={hash_passphrase(first)}")
+    return 0
+
+
 def main():
     """Main entry point for the Plex MCP Server."""
     if env_loaded:
@@ -424,9 +440,14 @@ def main():
     
     # Setup command line arguments
     parser = argparse.ArgumentParser(description='Run Plex MCP Server')
-    parser.add_argument('--transport', choices=['stdio', 'sse', 'streamable-http'],
+    parser.add_argument('--transport', choices=['stdio', 'sse', 'streamable-http', 'owner-http'],
                         default=os.environ.get('MCP_TRANSPORT', 'sse'),
-                        help='Transport method (default: MCP_TRANSPORT, otherwise sse)')
+                        help='Transport method (default: MCP_TRANSPORT, otherwise sse). '
+                             'owner-http is streamable HTTP behind the owner sign-in layer; it '
+                             'is configured by environment variables only (see deploy/README.md)')
+    parser.add_argument('--hash-password', action='store_true',
+                        help='Ask for an owner passphrase, print the OWNER_PASSWORD_HASH value '
+                             'for it, and exit')
     parser.add_argument('--host', default='0.0.0.0', help='Host to bind to (for SSE)')
     parser.add_argument('--port', type=int, default=3001, help='Port to listen on (for SSE)')
     parser.add_argument('--debug', action='store_true', help='Enable debug mode')
@@ -449,8 +470,10 @@ def main():
                         help='Expected token audience (your OAuth client ID); unset disables the check')
 
     args = parser.parse_args()
-    if args.transport not in ('stdio', 'sse', 'streamable-http'):
-        parser.error('MCP_TRANSPORT must be stdio, sse, or streamable-http')
+    if args.hash_password:
+        sys.exit(_hash_password_command())
+    if args.transport not in ('stdio', 'sse', 'streamable-http', 'owner-http'):
+        parser.error('MCP_TRANSPORT must be stdio, sse, streamable-http, or owner-http')
 
     # Apply configuration updates to modules
     # This ensures that both CLI args and environment variables (loaded above)
@@ -484,7 +507,21 @@ def main():
     if not args.plex_url or not args.plex_token:
         print("Warning: Missing Plex configuration. Set PLEX_URL/PLEX_TOKEN via args or .env", file=sys.stderr)
     
-    if args.transport == 'stdio':
+    if args.transport == 'owner-http':
+        from owner_auth.settings import HttpSettings
+        from owner_auth import app as owner_app
+        settings = HttpSettings.from_env()
+        problems = settings.problems()
+        if problems:
+            for problem in problems:
+                print(f"Configuration error: {problem}", file=sys.stderr)
+            sys.exit(2)
+        try:
+            owner_app.run(mcp, settings)
+        except ValueError as exc:
+            print(f"Configuration error: {exc}", file=sys.stderr)
+            sys.exit(2)
+    elif args.transport == 'stdio':
         # Run with stdio transport (original method)
         mcp.run(transport='stdio')
     elif args.transport == 'streamable-http':

@@ -48,7 +48,7 @@ plex-mcp-server = "plex_mcp_server:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["modules*"]
+include = ["modules*", "owner_auth*"]
 
 [tool.setuptools]
 py-modules = ["plex_mcp_server", "watcher"]
