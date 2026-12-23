@@ -25,6 +25,8 @@ from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.routing import Route
 
+from owner_auth.login_status import watch
+from owner_auth.plex_login import PlexLogin
 from owner_auth.provider import SCOPE, OwnerOAuthProvider, StateSaveError
 
 if TYPE_CHECKING:
@@ -199,7 +201,11 @@ def run(mcp: FastMCP, settings: HttpSettings) -> None:  # pragma: no cover - blo
     from trusted proxies."""
     import uvicorn
 
+    import modules
+
     app = build_app(mcp, settings)
+    if modules.plex_url and modules.plex_token:
+        watch(settings.data_dir, PlexLogin(modules.plex_url, modules.plex_token))
     logger.info(
         "Serving MCP over HTTP on %s:%s%s; sign-in: OAuth, issuer %s; held back: %s",
         settings.listen_host,

@@ -79,6 +79,9 @@ for fewer tools, run a second instance with a longer `HTTP_WITHHELD_TOOLS`.
 - **Lockout:** five wrong passphrases from one address lock that address for 15 minutes.
 - `data/` holds `oauth-state.json` (token hashes only), `oauth-lockout.json` and
   `auth-log.jsonl` (no secrets), all mode 0600.
+- **Alerts:** every 30 minutes, the server tests `PLEX_TOKEN` against the Plex server and writes
+  the result (`ok`, `refused`, `unreachable` or `unknown`) to `data/login-status`, which the alert
+  script of the NAS reads.
 
 ## Known limits
 
