@@ -17,6 +17,7 @@ from starlette.testclient import TestClient
 from owner_auth import app as owner_app
 from owner_auth.lockout import Lockout
 from owner_auth.passphrase import hash_passphrase, parse_passphrase_hash, verify_passphrase
+from owner_auth.provider import redirect_matches
 from owner_auth.settings import DEFAULT_WITHHELD_TOOLS, HttpSettings
 
 PASSPHRASE = "correct horse battery staple"
@@ -24,6 +25,8 @@ HOST = "plex-mcp.example.ts.net"
 ISSUER = f"https://{HOST}"
 RESOURCE = f"{ISSUER}/mcp"
 CALLBACK = "https://claude.ai/api/mcp/auth_callback"
+CHATGPT = "https://chatgpt.com/connector/oauth/"
+GOOGLE = "https://oauth-redirect.googleusercontent.com/r/"
 MCP_HEADERS = {
     "accept": "application/json, text/event-stream",
     "content-type": "application/json",
@@ -157,7 +160,8 @@ class OwnerAppTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.data = Path(self._tmp.name)
         self.mcp = make_mcp()
-        self.app = owner_app.build_app(self.mcp, make_settings(self.data))
+        settings = make_settings(self.data, extra_redirect_uris=(f"{CHATGPT}*", f"{GOOGLE}*"))
+        self.app = owner_app.build_app(self.mcp, settings)
         self.client = TestClient(self.app, base_url=ISSUER)
         self.client.__enter__()
         self.addCleanup(self.client.__exit__, None, None, None)
@@ -192,10 +196,10 @@ class OwnerAppTests(unittest.TestCase):
         )
         return reply
 
-    def sign_in(self):
-        client_id = self.register().json()["client_id"]
+    def sign_in(self, callback=CALLBACK):
+        client_id = self.register(callback).json()["client_id"]
         verifier, challenge = pkce()
-        reply = self.start(client_id, challenge)
+        reply = self.start(client_id, challenge, redirect_uri=callback)
         self.assertEqual(reply.status_code, 302, reply.text)
         location = urlparse(reply.headers["location"])
         self.assertEqual(f"{location.scheme}://{location.netloc}{location.path}", f"{ISSUER}/login")
@@ -211,7 +215,7 @@ class OwnerAppTests(unittest.TestCase):
             data={
                 "grant_type": "authorization_code",
                 "code": query["code"][0],
-                "redirect_uri": CALLBACK,
+                "redirect_uri": callback,
                 "client_id": client_id,
                 "code_verifier": verifier,
                 "resource": RESOURCE,
@@ -317,6 +321,31 @@ class OwnerAppTests(unittest.TestCase):
         self.assertEqual(reply.json()["error"], "invalid_redirect_uri")
         self.assertEqual(self.register("http://localhost:6274/cb").status_code, 201)  # loopback is allowed
 
+    def test_star_entry_accepts_only_callbacks_below_it(self):
+        self.assertEqual(self.register(f"{CHATGPT}aB3_x-9").status_code, 201)
+        self.assertEqual(self.register(f"{GOOGLE}my-project").status_code, 201)
+        for uri in (
+            CHATGPT,
+            f"{CHATGPT}*",
+            f"{CHATGPT}../../x",
+            f"{CHATGPT}%2e%2e/x",
+            f"{CHATGPT}a?next=https://evil.example",
+            "https://chatgpt.com.evil.example/connector/oauth/a",
+            "http://chatgpt.com/connector/oauth/a",
+        ):
+            with self.subTest(uri=uri):
+                self.assertEqual(self.register(uri).status_code, 400)
+
+    def test_star_entry_needs_a_full_host_and_a_whole_folder(self):
+        for entry, uri in (
+            ("https://*", "https://intranet/cb"),
+            ("https://*/cb/*", "https://evil.example/cb/a"),
+            ("http://a.example/*", "http://a.example/cb"),
+            ("https://chatgpt.com/con*", "https://chatgpt.com/connector"),
+        ):
+            with self.subTest(entry=entry):
+                self.assertFalse(redirect_matches(entry, uri))
+
     def test_other_resource_is_refused(self):
         client_id = self.register().json()["client_id"]
         _, challenge = pkce()
@@ -340,6 +369,37 @@ class OwnerAppTests(unittest.TestCase):
         self.assertEqual(refresh(first["refresh_token"]).status_code, 400)  # reuse of a rotated token
         self.assertEqual(self.initialize(second.json()["access_token"]).status_code, 401)  # ...revokes the family
         self.assertIn("refresh_reuse_detected", (self.data / "auth-log.jsonl").read_text())
+
+    def test_chatgpt_refresh_token_rotates(self):
+        first = self.sign_in(f"{CHATGPT}abc")
+        second = self.client.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": first["refresh_token"],
+                "client_id": first["client_id"],
+            },
+        ).json()
+        self.assertNotEqual(first["refresh_token"], second["refresh_token"])
+
+    def test_google_refresh_token_stays_the_same(self):
+        # Google's account linking stores one refresh token and doesn't take a new one.
+        first = self.sign_in(f"{GOOGLE}my-project")
+        access = first["access_token"]
+        for _ in range(2):
+            reply = self.client.post(
+                "/token",
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": first["refresh_token"],
+                    "client_id": first["client_id"],
+                },
+            )
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.json()["refresh_token"], first["refresh_token"])
+            self.assertEqual(self.initialize(access).status_code, 401)  # the old access token is gone
+            access = reply.json()["access_token"]
+            self.assertEqual(self.initialize(access).status_code, 200)
 
     def test_revoked_token_stops_working(self):
         tokens = self.sign_in()

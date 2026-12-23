@@ -50,6 +50,23 @@ synology-mcp (8767).
    `https://plex-mcp.<tailnet>.ts.net/mcp`, OAuth fields empty. Connect, enter the passphrase
    on the page that opens, Allow.
 
+## ChatGPT and Gemini
+
+Set `OAUTH_EXTRA_REDIRECT_URIS` in `.env` (comma-separated, only the clients in use), then
+`docker compose -p plex-mcp up -d`:
+
+| Client | Entry |
+|---|---|
+| ChatGPT | `https://chatgpt.com/connector/oauth/*` |
+| Gemini app | `https://oauth-redirect.googleusercontent.com/r/*,https://oauth-redirect.googleusercontent.com/a/*` |
+| Antigravity CLI | `https://antigravity.google/oauth-callback` |
+
+An https entry that ends in `/*` allows every callback below that path, since ChatGPT and Google
+append an ID that isn't known in advance. Refresh tokens rotate for every client except Google,
+whose account linking requires a token that never changes. Gemini CLI uses a loopback callback,
+which is already allowed. There is one scope, so each client gets every tool the instance serves:
+for fewer tools, run a second instance with a longer `HTTP_WITHHELD_TOOLS`.
+
 ## Defaults and changes
 
 - **Held back over HTTP** (not registered at all): `media_delete`, `collection_delete`,
